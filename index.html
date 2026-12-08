@@ -296,9 +296,17 @@ function zeigeAnmeldung(fehler){
   });
 }
 
-// Abo-Limits der drei Rechner (Patrick 26.11.2026). Werte kommen aus der Statuszeile von
+// Abo-Limits (Patrick 26.11.2026, fuenf Kacheln seit 04.12.2026). Werte kommen aus der Statuszeile von
 // Claude Code, gemeldet von tools/abo-limits. Alter der Messung steht immer dabei.
-const ABO_NAMEN = {laptop:"Xed, Laptop", macstudio:"Dex, Mac Studio", hausrechner:"Hausrechner", manager:"Manager, Server"};
+// Fuenf Kacheln (Xed 04.12.2026): Reihenfolge Xed, Dex, Hausrechner, Manager, Interim.
+// Die Kachel Manager zeigt das Fable-Limit des Abos von Dex (Zeile fable_dex, Feld woche_*).
+const ABO_KACHELN = [
+  {zeile:"laptop",      name:"Xed, Laptop"},
+  {zeile:"macstudio",   name:"Dex, Mac Studio"},
+  {zeile:"hausrechner", name:"Hausrechner"},
+  {zeile:"fable_dex",   name:"Manager, Server", unter:"Fable-Limit von Dex (Mac Studio)", fable:true},
+  {zeile:"interim",     name:"Interim, Laptop", unter:"Interims-Abo (Ordner .claude-linien)"},
+];
 function uhr(t){
   if (!t) return "?";
   const d = new Date(t), heute = new Date();
@@ -314,7 +322,7 @@ function fensterHtml(name, p, neu){
   if (p == null) return `<div class="fenster">${name}: <span class="meta">kein Wert</span></div>`;
   // Soll = verstrichene Zeit / Fensterlaenge x 100 (Patrick TG 5670, 27.11.2026).
   // blau (Klasse gruen): unter Soll-10, gelb: Soll +-10, rot: ueber Soll+10 (Patrick TG 5679: gelber Bereich groesser), grau: Fenster abgelaufen.
-  const laenge = name === "Woche" ? 7 * 24 * 60 * 60000 : 300 * 60000;
+  const laenge = name.endsWith("Woche") ? 7 * 24 * 60 * 60000 : 300 * 60000;   // auch "Fable, Woche" (04.12.2026)
   const jetzt = Date.now();
   const ende = neu ? new Date(neu).getTime() : NaN;
   const abgelaufen = !isNaN(ende) && ende < jetzt;
@@ -336,14 +344,17 @@ async function ladeAbos(){
   try {
     const zeilen = await API.aboLimits();
     const nach = Object.fromEntries(zeilen.map(z => [z.rechner, z]));
-    haupt.innerHTML = Object.keys(ABO_NAMEN).map(r => {
-      const z = nach[r];
-      if (!z) return `<article class="kachel"><div class="kurz">${ABO_NAMEN[r]}</div>
+    haupt.innerHTML = ABO_KACHELN.map(k => {
+      const z = nach[k.zeile];
+      const kopf = `<div class="kurz">${k.name}</div>` + (k.unter ? `<div class="meta">${k.unter}</div>` : "");
+      if (!z) return `<article class="kachel">${kopf}
         <div class="meta">Noch keine Messung gemeldet.</div></article>`;
-      return `<article class="kachel"><div class="kurz">${ABO_NAMEN[r]}</div>
+      const fenster = k.fable
+        ? fensterHtml("Fable, Woche", z.woche_prozent, z.woche_neu_um)
+        : fensterHtml("5 Stunden", z.fuenf_h_prozent, z.fuenf_h_neu_um) + fensterHtml("Woche", z.woche_prozent, z.woche_neu_um);
+      return `<article class="kachel">${kopf}
         <div class="meta">gemessen ${uhr(z.gemessen_am)} (${alter(z.gemessen_am)})</div>
-        ${fensterHtml("5 Stunden", z.fuenf_h_prozent, z.fuenf_h_neu_um)}
-        ${fensterHtml("Woche", z.woche_prozent, z.woche_neu_um)}</article>`;
+        ${fenster}</article>`;
     }).join("") + `<div class="leer meta">Gemessen wird, wenn am Rechner eine Claude-Sitzung arbeitet.
       Die Seite laedt jede Minute neu.</div>`;
   } catch (x) { if (Z.sitzung) haupt.innerHTML = `<div class="leer">${sicher(x.message)}</div>`; }
