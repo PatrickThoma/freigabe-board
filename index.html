@@ -80,6 +80,14 @@
   form.anmeldung button{min-height:48px;border-radius:12px;border:0;background:var(--text);
                         color:var(--papier);font-size:16px;font-weight:600}
   .leer{color:var(--leise);text-align:center;padding:40px 10px}
+  /* Kundenuebersicht (Patrick TG 13079, 10.12.2026) */
+  .zahlen{display:flex;gap:16px;flex-wrap:wrap;margin:8px 0}
+  .zahlen div{min-width:90px}
+  .zahlen b{display:block;font-size:22px}
+  .kunde ul{margin:4px 0 8px 18px;padding:0}
+  .kunde h3{margin:10px 0 2px;font-size:14px}
+  .ausgeloest{margin-top:8px;color:var(--ja)}
+  .abschnitt{font-size:15px;font-weight:600;color:var(--leise);margin:28px 0 8px;border-top:1px solid var(--rand);padding-top:14px}
   .fehler{color:var(--nein);font-size:14px;min-height:20px}
   .plakette{display:inline-block;font-size:12px;border:1px solid var(--rand);border-radius:99px;
             padding:1px 8px;color:var(--leise);margin-right:6px}
@@ -95,6 +103,7 @@
   <div class="reiter" id="reiter" hidden>
     <button id="r-offen" aria-selected="true">Offen</button>
     <button id="r-protokoll" aria-selected="false">Protokoll</button>
+    <button id="r-kunden" aria-selected="false">Kunden</button>
     <button id="r-abos" aria-selected="false">Limits</button>
   </div>
 </header>
@@ -158,6 +167,22 @@ const API_TEST = {
     return d.abos || [];
   },
   protokoll(){ return this.hole("/patrick/protokoll"); },
+  async kunden(){
+    const a = await fetch("/patrick/kunden", {headers:{"Authorization":"Bearer " + Z.sitzung}});
+    if (a.status === 401){ abmelden(); throw new Error("nicht angemeldet"); }
+    const d = await a.json().catch(() => ({}));
+    if (!a.ok) throw new Error(d.fehler || ("Fehler " + a.status));
+    return {kunden: d.kunden || [], ausloesungen: d.ausloesungen || []};
+  },
+  async ausloesen(kunde, art){
+    const a = await fetch("/patrick/ausloesung", {
+      method:"POST",
+      headers:{"Content-Type":"application/json","Authorization":"Bearer " + Z.sitzung},
+      body: JSON.stringify({kunde, art})});
+    const d = await a.json().catch(() => ({}));
+    if (!a.ok) throw new Error(d.fehler || ("Fehler " + a.status));
+    return d;
+  },
   async entscheiden(id, urteil, freitext){
     const a = await fetch("/patrick/entscheidung", {
       method:"POST",
@@ -215,6 +240,23 @@ const API_ECHT = {
     return (data || []).filter(a =>
       !(a.freigabe_entscheidung || []).length && !a.freigabe_rueckzug
       && !liste(a.ersetzt_durch).length);
+  },
+  // Kundenuebersicht (Patrick TG 13079, 10.12.2026): Agenten schreiben kunden_uebersicht ueber die
+  // Funktion kunden-uebersicht-melden, Patrick schreibt nur Ausloesungen (Regel: Eigner mit zweitem Faktor).
+  async kunden(){
+    const sb = await this._client();
+    const k = await sb.from("kunden_uebersicht").select("*").order("slug");
+    if (k.error) throw new Error(k.error.message);
+    const seit = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+    const a = await sb.from("kunden_ausloesung").select("*")
+      .gte("ausgeloest_am", seit).order("ausgeloest_am", {ascending:false});
+    if (a.error) throw new Error(a.error.message);
+    return {kunden: k.data || [], ausloesungen: a.data || []};
+  },
+  async ausloesen(kunde, art){
+    const sb = await this._client();
+    const { error } = await sb.from("kunden_ausloesung").insert({ kunde, art });
+    if (error) throw new Error(error.message);
   },
   async aboLimits(){
     const sb = await this._client();
@@ -303,11 +345,11 @@ function zeigeAnmeldung(fehler){
 // Fuenf Kacheln (Xed 04.12.2026): Reihenfolge Xed, Dex, Hausrechner, Manager, Interim.
 // Die Kachel Manager zeigt das Fable-Limit des Abos von Dex (Zeile fable_dex, Feld woche_*).
 const ABO_KACHELN = [
-  {zeile:"laptop",      name:"Xed, Laptop"},
-  {zeile:"macstudio",   name:"Dex, Mac Studio"},
-  {zeile:"hausrechner", name:"Hausrechner"},
-  {zeile:"fable_dex",   name:"Manager, Server", unter:"Fable-Limit von Dex (Mac Studio)", fable:true},
-  {zeile:"interim",     name:"Interim, Laptop", unter:"Interims-Abo (Ordner .claude-linien)"},
+  {zeile:"laptop",      name:"Xed, Laptop", unter:"Konto hello@jvglabs.com"},
+  {zeile:"macstudio",   name:"Dex, Mac Studio", unter:"Konto p.thoma@jvgthoma.de"},
+  {zeile:"hausrechner", name:"Hausrechner", unter:"Linien-Konto mehrklicks@googlemail.com"},
+  {zeile:"fable_dex",   name:"Manager, Server", unter:"Fable-Limit von Dex (Mac Studio), Konto p.thoma@jvgthoma.de", fable:true},
+  {zeile:"interim",     name:"Interim, Laptop", unter:"Interims-Abo (Ordner .claude-linien), Konto patrick@jvglabs.com"},
 ];
 function uhr(t){
   if (!t) return "?";
@@ -362,8 +404,101 @@ async function ladeAbos(){
   } catch (x) { if (Z.sitzung) haupt.innerHTML = `<div class="leer">${sicher(x.message)}</div>`; }
 }
 
+// Kundenuebersicht (Patrick TG 13079/13081, 10.12.2026): je Kunde gebaut, in Arbeit, offen und die
+// gesammelten Fragen. Patrick loest selbst aus: Sammelmail oder Terminanfrage. Ein Agent schreibt
+// daraus einen Entwurf und stellt ihn als Mailkarte; gesendet wird erst nach seinem Ja (Sende-Tor).
+const AUSLOESER = [
+  {art:"sammelmail",    knopf:"Sammelmail"},
+  {art:"terminanfrage", knopf:"Terminanfrage"},
+];
+function punkte(x){
+  return liste(x).map(p => typeof p === "string" ? p
+    : [p.frage || p.text || p.titel || "", p.ziel ? "(" + p.ziel + ")" : ""].filter(Boolean).join(" "));
+}
+function ulHtml(titel, x){
+  const p = punkte(x).filter(Boolean);
+  return `<h3>${sicher(titel)} (${p.length})</h3>`
+    + (p.length ? `<ul>${p.map(t => `<li>${sicher(t)}</li>`).join("")}</ul>` : `<div class="meta">keine</div>`);
+}
+// Die Agenten melden je Kunde ein lockeres JSON (Feld daten). Hier werden die bekannten Namen
+// zusammengefuehrt, damit Xeds und Dex' Felder beide passen (Manager fe22, 10.12.2026).
+function kundeNorm(r){
+  const d = Object.assign({}, r.daten || {}, r);
+  const zahl = x => (typeof x === "number" ? x : (Array.isArray(x) ? x.length : null));
+  return {
+    slug: d.slug, name: d.name || d.firma || d.slug,
+    zustand: d.zustand || "?",
+    stand_am: d.stand_am || d.stand || d.gemeldet_am || null,
+    gebaut_zahl: zahl(d.gebaut_zahl) ?? zahl(d.gebaut) ?? 0,
+    zuletzt_gebaut: d.zuletzt_gebaut || (d.zuletzt && (d.zuletzt.ziel || d.zuletzt)) || "",
+    zuletzt_am: d.zuletzt_am || (d.zuletzt && d.zuletzt.am) || null,
+    in_arbeit: d.in_arbeit || [], offen: d.offen || [],
+    fragen: d.fragen || d.fragen_liste || [],
+    fragen_zahl: zahl(d.fragen_offen),
+  };
+}
+function kundeHtml(roh, ausl){
+  const k = kundeNorm(roh);
+  const eigene = ausl.filter(a => a.kunde === k.slug);
+  const knoepfe = AUSLOESER.map(x => {
+    const letzte = eigene.find(a => a.art === x.art);
+    const laeuft = letzte && !letzte.erledigt_am;
+    return `<button class="k-wahl" data-ausloesen="${sicher(x.art)}" data-kunde="${sicher(k.slug)}"
+      ${laeuft ? "disabled" : ""}>${sicher(x.knopf)}</button>`;
+  }).join("");
+  const hinweise = AUSLOESER.map(x => {
+    const letzte = eigene.find(a => a.art === x.art);
+    if (!letzte) return "";
+    return letzte.erledigt_am
+      ? `<div class="meta">${sicher(x.knopf)} vom ${sicher(uhr(letzte.ausgeloest_am))}: Entwurf steht als Karte`
+        + (letzte.karte_nr != null ? ` Nr ${sicher(letzte.karte_nr)}` : "") + ` (Reiter Offen)</div>`
+      : `<div class="ausgeloest">${sicher(x.knopf)} ausgelöst ${sicher(uhr(letzte.ausgeloest_am))}, Entwurf folgt als Karte</div>`;
+  }).join("");
+  return `<article class="kachel kunde">
+    <div class="kurz">${sicher(k.name || k.slug)}</div>
+    <div class="meta">Zustand ${sicher(k.zustand)}  ·  ${k.stand_am
+      ? `Stand ${sicher(uhr(k.stand_am))} (${sicher(alter(k.stand_am))})` : "Stand unbekannt"}</div>
+    <div class="zahlen">
+      <div><b>${sicher(k.gebaut_zahl ?? 0)}</b><span class="meta">gebaut</span></div>
+      <div><b>${punkte(k.in_arbeit).length}</b><span class="meta">in Arbeit</span></div>
+      <div><b>${punkte(k.offen).length}</b><span class="meta">offen</span></div>
+      <div><b>${k.fragen_zahl ?? punkte(k.fragen).length}</b><span class="meta">Fragen</span></div>
+    </div>
+    ${k.zuletzt_gebaut ? `<div class="meta">zuletzt gebaut: ${sicher(k.zuletzt_gebaut)}`
+      + (k.zuletzt_am ? ` am ${sicher(uhr(k.zuletzt_am))}` : "") + `</div>` : ""}
+    ${ulHtml("In Arbeit", k.in_arbeit)}
+    ${ulHtml("Offene Punkte", k.offen)}
+    ${ulHtml("Fragen an den Kunden", k.fragen)}
+    <div class="knoepfe">${knoepfe}</div>
+    ${hinweise}
+  </article>`;
+}
+async function ladeKunden(){
+  try {
+    const d = await API.kunden();
+    if (!d.kunden.length){
+      haupt.innerHTML = `<div class="leer">Noch keine Kundenübersicht gemeldet.</div>`;
+      return;
+    }
+    haupt.innerHTML = d.kunden.map(k => kundeHtml(k, d.ausloesungen)).join("")
+      + `<div class="leer meta">Ein Klick erzeugt einen Entwurf. Er kommt als Karte unter Offen,
+         gesendet wird erst nach deinem Ja.</div>`;
+    for (const b of haupt.querySelectorAll("[data-ausloesen]")){
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try { await API.ausloesen(b.dataset.kunde, b.dataset.ausloesen); ladeKunden(); }
+        catch (x) {
+          b.disabled = false;
+          b.insertAdjacentHTML("afterend", `<div class="fehler">${sicher(x.message)}</div>`);
+        }
+      });
+    }
+  } catch (x) { if (Z.sitzung) haupt.innerHTML = `<div class="leer">${sicher(x.message)}</div>`; }
+}
+
 async function lade(){
   if (Z.ansicht === "abos") return ladeAbos();
+  if (Z.ansicht === "kunden") return ladeKunden();
   try {
     Z.anfragen = Z.ansicht === "offen" ? await API.offen() : await API.protokoll();
     zeichne();
@@ -385,7 +520,13 @@ function zeichne(){
       ? "Nichts offen. Alles entschieden." : "Noch kein Eintrag im Protokoll."}</div>`;
     return;
   }
-  haupt.innerHTML = Z.anfragen.map(a => kachel(a)).join("");
+  // Fertig-Karten "Gebaut, Kunde ist dran" (Knoepfe Mail/Meeting) stehen offen getrennt unten und halten
+  // keine andere Karte auf (Patrick TG 13077, 10.12.2026). Im Protokoll bleibt die Reihenfolge.
+  const istFertig = a => Z.ansicht === "offen" && a.wahl_a === "Mail" && a.wahl_b === "Meeting";
+  const fertig = Z.anfragen.filter(istFertig), uebrige = Z.anfragen.filter(a => !istFertig(a));
+  haupt.innerHTML = uebrige.map(a => kachel(a)).join("")
+    + (fertig.length ? `<h2 class="abschnitt">Gebaut, Kunde ist dran (${fertig.length})</h2>`
+      + fertig.map(a => kachel(a)).join("") : "");
   for (const k of haupt.querySelectorAll("[data-auf]")){
     k.addEventListener("click", () => {
       const id = k.dataset.auf;
@@ -506,11 +647,13 @@ async function entscheide(id, urteil, freitext, knopf){
 document.getElementById("r-offen").addEventListener("click", () => wechsle("offen"));
 document.getElementById("r-protokoll").addEventListener("click", () => wechsle("protokoll"));
 document.getElementById("r-abos").addEventListener("click", () => wechsle("abos"));
+document.getElementById("r-kunden").addEventListener("click", () => wechsle("kunden"));
 function wechsle(w){
   Z.ansicht = w;
   document.getElementById("r-offen").setAttribute("aria-selected", String(w === "offen"));
   document.getElementById("r-protokoll").setAttribute("aria-selected", String(w === "protokoll"));
   document.getElementById("r-abos").setAttribute("aria-selected", String(w === "abos"));
+  document.getElementById("r-kunden").setAttribute("aria-selected", String(w === "kunden"));
   Z.auf.clear();
   lade();
 }
@@ -519,7 +662,7 @@ API.start().then(angemeldet => {
   if (angemeldet){ reiter.hidden = false; lade(); } else { zeigeAnmeldung(); }
 });
 setInterval(() => { if (Z.sitzung && Z.ansicht === "offen" && !Z.auf.size) lade(); }, 20000);
-setInterval(() => { if (Z.sitzung && Z.ansicht === "abos") lade(); }, 60000);
+setInterval(() => { if (Z.sitzung && (Z.ansicht === "abos" || Z.ansicht === "kunden")) lade(); }, 60000);
 </script>
 </body>
 </html>
