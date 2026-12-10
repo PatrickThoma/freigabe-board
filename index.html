@@ -64,6 +64,8 @@
   .knoepfe button.k-ja{border-color:var(--ja);color:var(--ja)}
   .knoepfe button.k-nein{border-color:var(--nein);color:var(--nein)}
   .knoepfe button.k-ind{border-color:var(--ind);color:var(--ind)}
+  /* Auswahl-Karte (Patrick TG 12740, 09.12.2026): Knopf B ist der andere Weg, neutral */
+  .knoepfe button.k-wahl{border-color:var(--text);color:var(--text)}
   .freitext{margin-top:12px;display:none}
   .freitext textarea{width:100%;min-height:96px;padding:10px;border-radius:10px;
                      border:1px solid var(--rand);background:var(--papier);color:var(--text);
@@ -373,6 +375,7 @@ function plaketten(a){
   if (a.klasse && a.klasse !== "normal") h += `<span class="plakette p-${sicher(a.klasse)}">${sicher(a.klasse)}</span>`;
   if (a.art !== a.klasse) h += `<span class="plakette">${sicher(a.art)}</span>`;
   if (a.kunde) h += `<span class="plakette">${sicher(a.kunde)}</span>`;
+  if (a.wahl_a && a.wahl_b) h += `<span class="plakette">Auswahl</span>`;
   return h;
 }
 
@@ -398,7 +401,15 @@ function zeichne(){
         f.querySelector("textarea").focus();
         return;
       }
-      entscheide(b.dataset.id, b.dataset.urteil, null, b);
+      // Auswahl-Karte: das Urteil ist ein Ja, die Beschriftung des Knopfs geht als freitext mit.
+      // Die Beschriftung kommt aus der geladenen Karte, nicht aus dem HTML.
+      let wahl = null;
+      if (b.dataset.wahl){
+        const k = Z.anfragen.find(x => x.id === b.dataset.id) || {};
+        wahl = b.dataset.wahl === "a" ? k.wahl_a : k.wahl_b;
+        if (!wahl) return;
+      }
+      entscheide(b.dataset.id, b.dataset.urteil, wahl, b);
     });
   }
   for (const b of haupt.querySelectorAll("[data-senden]")){
@@ -436,9 +447,11 @@ function kachel(a){
     ${protokoll ? verlauf(a) : (!auf ? `
       <div class="meta" style="margin-top:12px">Zum Entscheiden aufklappen und den Wortlaut lesen.</div>`
     : `
-      <div class="knoepfe">
+      <div class="knoepfe">${a.wahl_a && a.wahl_b ? `
+        <button class="k-ja"   data-urteil="ja" data-wahl="a" data-id="${sicher(a.id)}">${sicher(a.wahl_a)}</button>
+        <button class="k-wahl" data-urteil="ja" data-wahl="b" data-id="${sicher(a.id)}">${sicher(a.wahl_b)}</button>` : `
         <button class="k-ja"   data-urteil="ja"          data-id="${sicher(a.id)}">Ja</button>
-        <button class="k-nein" data-urteil="nein"        data-id="${sicher(a.id)}">Nein</button>
+        <button class="k-nein" data-urteil="nein"        data-id="${sicher(a.id)}">Nein</button>`}
         <button class="k-ind"  data-urteil="individuell" data-id="${sicher(a.id)}">Individuell</button>
       </div>
       <div class="freitext" data-freitext="${sicher(a.id)}">
@@ -449,8 +462,10 @@ function kachel(a){
 }
 
 function verlauf(a){
-  const e = (a.entscheidungen || []).map(x =>
-    `<div><b>${sicher(x.urteil)}</b> am ${sicher(text(x.entschieden_am).slice(0,16).replace("T"," "))}`
+  // Auswahl-Karte: ein Ja zeigt die gewaehlte Beschriftung ("Wahl: Mail"), nicht "ja: Mail".
+  const e = (a.entscheidungen || []).map(x => (a.wahl_a && x.urteil === "ja")
+    ? `<div><b>Wahl: ${sicher(x.freitext)}</b> am ${sicher(text(x.entschieden_am).slice(0,16).replace("T"," "))}</div>`
+    : `<div><b>${sicher(x.urteil)}</b> am ${sicher(text(x.entschieden_am).slice(0,16).replace("T"," "))}`
     + (x.freitext ? `: ${sicher(x.freitext)}` : "") + `</div>`).join("");
   const u = (a.ausfuehrungen || []).map(x =>
     `<div>ausgefuehrt von ${sicher(x.agent)} am
