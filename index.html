@@ -99,6 +99,10 @@
             padding:1px 8px;color:var(--leise);margin-right:6px}
   .p-geld{border-color:var(--ind);color:var(--ind)}
   .p-regeldatei{border-color:var(--hinweis);color:var(--hinweis)}
+  /* Vollmacht Karte 818 (15.12.2026): Entscheidungen des Managers, Patrick kann widerrufen */
+  .vollmacht{margin-top:10px;font-size:15px;color:var(--hinweis)}
+  .vollmacht b{color:var(--hinweis)}
+  .knoepfe button.k-widerruf{border-color:var(--nein);color:var(--nein)}
   .verlauf{font-size:14px;color:var(--leise)}
   .verlauf b{color:var(--text)}
 </style>
@@ -236,16 +240,31 @@ const API_ECHT = {
   async offen(){
     const sb = await this._client();
     const { data, error } = await sb.from("freigabe_anfrage")
-      .select("*, freigabe_entscheidung(id), freigabe_rueckzug(grund), "
+      .select("*, freigabe_entscheidung(id, urteil, freitext, entschieden_am, vollmacht, vollmacht_grund), "
+        + "freigabe_ausfuehrung(id), freigabe_rueckzug(grund), freigabe_ueberholt(anfrage_id), "
+        + "freigabe_abschluss(anfrage_id), "
         + "ersetzt_durch:freigabe_ersetzung!freigabe_ersetzung_alt_fk(neu_nr)")
       .gte("erstellt_am", this.SCHARF_AB).order("nr");
     if (error) throw new Error(error.message);
     // Weg vom Board, sobald entschieden, vom Agenten zurueckgezogen ODER durch eine neue Karte
     // ersetzt (Patrick, 26.11.2026). Im Protokoll bleibt alles stehen, hier soll nur liegen,
     // was Patrick noch entscheiden muss.
-    return (data || []).filter(a =>
-      !(a.freigabe_entscheidung || []).length && !a.freigabe_rueckzug
-      && !liste(a.ersetzt_durch).length);
+    // Vollmacht Karte 818: dazu die Karten, deren letztes Urteil ein Ja des Managers ist, solange
+    // nicht ausgefuehrt, ueberholt oder abgeschlossen (Rework 818, H6). Dieselbe Regel rechnet dienst.py (offen).
+    return (data || []).filter(a => {
+      const es = liste(a.freigabe_entscheidung)
+        .sort((x,y) => String(x.entschieden_am).localeCompare(String(y.entschieden_am)));
+      if (liste(a.ersetzt_durch).length) return false;
+      if (!es.length) return !a.freigabe_rueckzug;
+      const e = es[es.length - 1];
+      if (!e.vollmacht || e.urteil !== "ja") return false;
+      if (liste(a.freigabe_ausfuehrung).length || liste(a.freigabe_ueberholt).length
+          || liste(a.freigabe_abschluss).length) return false;
+      a.ausgefuehrt = false;
+      a.manager_entschied = { entschieden_am: e.entschieden_am, grund: e.vollmacht_grund,
+                              wahl: e.freitext, hinweis: vollmachtHinweis(e.entschieden_am) };
+      return true;
+    });
   },
   // Kundenuebersicht (Patrick TG 13079, 10.12.2026): Agenten schreiben kunden_uebersicht ueber die
   // Funktion kunden-uebersicht-melden, Patrick schreibt nur Ausloesungen (Regel: Eigner mit zweitem Faktor).
@@ -274,6 +293,7 @@ const API_ECHT = {
     const sb = await this._client();
     const { data, error } = await sb.from("freigabe_anfrage")
       .select("*, freigabe_entscheidung(*), freigabe_ausfuehrung(*), freigabe_rueckzug(*), "
+        + "freigabe_ueberholt(*), freigabe_abschluss(*), "
         + "ersetzt_durch:freigabe_ersetzung!freigabe_ersetzung_alt_fk(*), "
         + "ersetzt:freigabe_ersetzung!freigabe_ersetzung_neu_fk(*)")
       .gte("erstellt_am", this.SCHARF_AB).order("nr", {ascending:false});
@@ -285,6 +305,8 @@ const API_ECHT = {
       // statt einer Liste. Darum beides annehmen (Fehler 25.11.2026: Protokoll leer).
       ausfuehrungen: liste(a.freigabe_ausfuehrung),
       rueckzug: liste(a.freigabe_rueckzug)[0] || null,
+      ueberholt: liste(a.freigabe_ueberholt)[0] || null,
+      abschluss: liste(a.freigabe_abschluss)[0] || null,
       ersetzt_durch: liste(a.ersetzt_durch)[0] || null,
       ersetzt: liste(a.ersetzt)[0] || null,
     })));
@@ -368,6 +390,13 @@ function uhr(t){
   // Immer mit Datum (Patrick TG 1599, 27.11.2026: "nur eine Uhrzeit")
   return d.toLocaleDateString("de-DE", {weekday:"short", day:"2-digit", month:"2-digit"}) + " " + hm;
 }
+// Vollmacht Karte 818: "Vollmacht Patrick 805/810, Manager HH:MM" (Berliner Zeit).
+function vollmachtHinweis(t){
+  const hm = t ? new Date(t).toLocaleTimeString("de-DE",
+    {hour:"2-digit", minute:"2-digit", timeZone:"Europe/Berlin"}) : "?";
+  return "Vollmacht Patrick 805/810, Manager " + hm;
+}
+const WIDERRUF_TEXT = "Widerrufen von Patrick am Board (Vollmacht 805/810)";
 function alter(t){
   const m = Math.round((Date.now() - new Date(t).getTime()) / 60000);
   return m < 1 ? "gerade eben" : m < 120 ? `vor ${m} Min.` : `vor ${Math.round(m / 60)} Std.`;
@@ -536,11 +565,22 @@ function zeichne(){
   }
   // Fertig-Karten "Gebaut, Kunde ist dran" (Knoepfe Mail/Meeting) stehen offen getrennt unten und halten
   // keine andere Karte auf (Patrick TG 13077, 10.12.2026). Im Protokoll bleibt die Reihenfolge.
-  const istFertig = a => Z.ansicht === "offen" && a.wahl_a === "Mail" && a.wahl_b === "Meeting";
-  const fertig = Z.anfragen.filter(istFertig), uebrige = Z.anfragen.filter(a => !istFertig(a));
-  haupt.innerHTML = uebrige.map(a => kachel(a)).join("")
+  // Vollmacht Karte 818: was der Manager entschieden hat, steht offen in einem eigenen Abschnitt,
+  // mit Uhrzeit und Knopf "Widerrufen", solange nicht ausgefuehrt.
+  const istManager = a => Z.ansicht === "offen" && !!a.manager_entschied;
+  const manager = Z.anfragen.filter(istManager);
+  const istFertig = a => Z.ansicht === "offen" && a.wahl_a === "Mail" && a.wahl_b === "Meeting" && !istManager(a);
+  const fertig = Z.anfragen.filter(istFertig), uebrige = Z.anfragen.filter(a => !istFertig(a) && !istManager(a));
+  haupt.innerHTML = (Z.ansicht === "offen" && !uebrige.length && !fertig.length
+      ? `<div class="leer">Nichts offen. Alles entschieden.</div>` : "")
+    + uebrige.map(a => kachel(a)).join("")
     + (fertig.length ? `<h2 class="abschnitt">Gebaut, Kunde ist dran (${fertig.length})</h2>`
-      + fertig.map(a => kachel(a)).join("") : "");
+      + fertig.map(a => kachel(a)).join("") : "")
+    + (manager.length ? `<h2 class="abschnitt">Vom Manager entschieden, Vollmacht 805/810 (${manager.length})</h2>`
+      + manager.map(a => kachel(a)).join("") : "");
+  for (const b of haupt.querySelectorAll("[data-widerruf]")){
+    b.addEventListener("click", () => entscheide(b.dataset.widerruf, "widerruf", WIDERRUF_TEXT, b));
+  }
   for (const k of haupt.querySelectorAll("[data-auf]")){
     k.addEventListener("click", () => {
       const id = k.dataset.auf;
@@ -592,6 +632,8 @@ function kachel(a){
       <span class="pfeil">${auf ? "&#9652;" : "&#9662;"}</span>
     </button>
     ${a.rat ? `<div class="rat"><b>Rat:</b> ${sicher(a.rat)}</div>` : ""}
+    ${a.manager_entschied && !protokoll ? vollmachtZeile(a.manager_entschied.hinweis, a.manager_entschied.grund,
+        a.wahl_a ? a.manager_entschied.wahl : null) : ""}
     ${auf ? `
       <div class="mehr">
         ${a.hintergrund ? `<h3>Hintergrund</h3><div>${sicher(a.hintergrund)}</div>` : ""}
@@ -599,7 +641,7 @@ function kachel(a){
         <pre>${sicher(a.wortlaut)}</pre>
         <div class="summe">Pruefsumme ${sicher(a.wortlaut_sha256)}</div>
       </div>` : ""}
-    ${protokoll ? verlauf(a) : (!auf ? `
+    ${protokoll ? verlauf(a) : a.manager_entschied ? widerrufKnopf(a) : (!auf ? `
       <div class="meta" style="margin-top:12px">Zum Entscheiden aufklappen und den Wortlaut lesen.</div>`
     : `
       <div class="knoepfe">${a.wahl_a && a.wahl_b ? `
@@ -616,9 +658,26 @@ function kachel(a){
   </article>`;
 }
 
+function vollmachtZeile(hinweis, grund, wahl){
+  return `<div class="vollmacht"><b>Ja, ${sicher(hinweis)}</b>`
+    + (wahl ? ` (Wahl: ${sicher(wahl)})` : "") + (grund ? `: ${sicher(grund)}` : "") + `</div>`;
+}
+// Widerrufen nur, solange nicht ausgefuehrt. Danach ist die Tat geschehen und steht im Protokoll.
+// Rework 818 (H3): Nach einer Reservierung haelt der Widerruf nur noch Mails auf (das Sende-Tor
+// prueft vor dem Senden neu). Befehle und Sonstiges prueft kein Werkzeug vor der Tat erneut, die
+// gepinnten Skripte bleiben unveraendert. Darum sagt der Knopf, bis wann er sicher wirkt.
+function widerrufKnopf(a){
+  return a.ausgefuehrt
+    ? `<div class="meta" style="margin-top:10px">ausgeführt, Widerruf nicht mehr möglich</div>`
+    : `<div class="knoepfe"><button class="k-widerruf" data-widerruf="${sicher(a.id)}">Widerrufen (wirkt bis zur Reservierung)</button></div>`;
+}
+
 function verlauf(a){
   // Auswahl-Karte: ein Ja zeigt die gewaehlte Beschriftung ("Wahl: Mail"), nicht "ja: Mail".
-  const e = (a.entscheidungen || []).map(x => (a.wahl_a && x.urteil === "ja")
+  const e = (a.entscheidungen || []).map(x => x.vollmacht
+    ? vollmachtZeile(vollmachtHinweis(x.entschieden_am) + " am "
+        + text(x.entschieden_am).slice(0,10), x.vollmacht_grund, a.wahl_a ? x.freitext : null)
+    : (a.wahl_a && x.urteil === "ja")
     ? `<div><b>Wahl: ${sicher(x.freitext)}</b> am ${sicher(text(x.entschieden_am).slice(0,16).replace("T"," "))}</div>`
     : `<div><b>${sicher(x.urteil)}</b> am ${sicher(text(x.entschieden_am).slice(0,16).replace("T"," "))}`
     + (x.freitext ? `: ${sicher(x.freitext)}` : "") + `</div>`).join("");
@@ -641,13 +700,26 @@ function verlauf(a){
         ? " (dort: " + x.entscheidungen.map(y => sicher(y.urteil)).join(", ") + ", gilt nicht mehr)"
         : " (dort: offen)")
     + `</div>`).join("");
-  return `<div class="mehr verlauf">${r}${e || nichts}${u}${v}</div>`;
+  // Ueberholt (A10, 15.12.2026): vom Steller markiert, nicht mehr ausfuehrbar.
+  const ue = a.ueberholt
+    ? `<div><b>überholt</b> laut ${sicher(a.ueberholt.agent)} am
+       ${sicher(text(a.ueberholt.am).slice(0,16).replace("T"," "))}: ${sicher(a.ueberholt.grund)}</div>`
+    : "";
+  // Vollmacht Karte 818: ist das letzte Urteil ein Ja des Managers und nichts ausgefuehrt, kann
+  // Patrick es auch hier widerrufen.
+  const letzte = (a.entscheidungen || [])[(a.entscheidungen || []).length - 1];
+  const w = letzte && letzte.vollmacht && letzte.urteil === "ja" && !(a.ausfuehrungen || []).length
+    && !a.ueberholt && !a.abschluss
+    ? widerrufKnopf({id: a.id, ausgefuehrt: false}) : "";
+  return `<div class="mehr verlauf">${r}${e || nichts}${u}${ue}${v}${w}</div>`;
 }
 
 async function entscheide(id, urteil, freitext, knopf){
   for (const b of haupt.querySelectorAll("button")) b.disabled = true;
   try {
     await API.entscheiden(id, urteil, freitext);
+    // Widerruf (Vollmacht 805/810): neu laden, damit Protokoll und Abschnitt den Stand zeigen.
+    if (urteil === "widerruf"){ Z.auf.delete(id); await lade(); return; }
     // Entschiedene Kachel verschwindet sofort, ohne Neuladen.
     Z.anfragen = Z.anfragen.filter(a => a.id !== id);
     Z.auf.delete(id);
